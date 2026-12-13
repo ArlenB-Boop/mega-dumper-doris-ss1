@@ -1,0 +1,82 @@
+name: Build Doris for SuperStation One
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-doris-ss1.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Get original Doris v1.0 source
+        uses: actions/checkout@v4
+        with:
+          repository: Plombo/mega-dumper-doris
+          ref: v1.0
+          path: doris
+          persist-credentials: false
+      - name: Install cross compiler driver
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo install cross --locked
+      - name: Compile original Rust source for ARMv7
+        working-directory: doris
+        run: |
+          cross build --release --target armv7-unknown-linux-musleabihf
+          file target/armv7-unknown-linux-musleabihf/release/mega-dumper-doris
+          readelf -h target/armv7-unknown-linux-musleabihf/release/mega-dumper-doris
+          if readelf -l target/armv7-unknown-linux-musleabihf/release/mega-dumper-doris | grep -q INTERP; then
+            echo 'Unexpected dynamic loader'; exit 1
+          fi
+      - name: Package diagnostic script and binary
+        shell: bash
+        run: |
+          mkdir -p package/Scripts/Doris
+          cp doris/target/armv7-unknown-linux-musleabihf/release/mega-dumper-doris package/Scripts/Doris/
+          cat > package/Scripts/Test_Doris.sh <<'SCRIPT'
+          #!/bin/bash
+          base=/media/fat/Scripts/Doris
+          bin="$base/mega-dumper-doris"
+          if [ ! -f "$bin" ]; then
+            echo "Doris binary missing: $bin"
+            exit 1
+          fi
+          chmod +x "$bin" 2>/dev/null || true
+          mkdir -p "$base/results" || exit 1
+          run=$(mktemp -d "$base/results/run-XXXXXX") || exit 1
+          cd "$run" || exit 1
+          {
+            echo 'Original Mega Dumper Doris v1.0 / SS1 ARMv7 diagnostic'
+            date
+            uname -a
+            id
+            lsusb
+            ls -l /dev/ttyACM* 2>/dev/null
+            echo '--- Doris output ---'
+            "$bin"
+            rc=$?
+            echo "Doris exit status: $rc"
+            for f in *.gen; do
+              [ -f "$f" ] || continue
+              wc -c "$f"
+              sha1sum "$f"
+              md5sum "$f"
+            done
+            exit "$rc"
+          } 2>&1 | tee "$run/doris.log"
+          rc=${PIPESTATUS[0]}
+          echo "Results: $run"
+          exit "$rc"
+          SCRIPT
+          chmod +x package/Scripts/Test_Doris.sh
+          cp doris/README.md package/Scripts/Doris/UPSTREAM_README.md
+          git -C doris rev-parse HEAD > package/Scripts/Doris/upstream_commit.txt
+      - name: Upload SS1 test package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Doris-SS1-ARMv7
+          path: package/
+          if-no-files-found: error
